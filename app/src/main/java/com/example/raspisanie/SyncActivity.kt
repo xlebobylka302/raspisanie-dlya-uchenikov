@@ -2,6 +2,7 @@ package com.example.raspisanie
 
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.net.Uri
 import android.widget.CheckBox
 import android.os.Bundle
 import android.webkit.CookieManager
@@ -12,12 +13,31 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.time.LocalDate
+import java.util.ArrayDeque
 
 class SyncActivity : Activity() {
     private lateinit var web: WebView
+    private lateinit var takeButton: Button
     private val diary by lazy { intent.getBooleanExtra("diary", false) }
+    private var diaryScan: DiaryScan? = null
+
+    private data class DiaryPage(val week: String, val rows: List<JSONObject>)
+
+    private class DiaryScan(val startUrl: String) {
+        val queue = ArrayDeque<String>().apply { add(startUrl) }
+        val visited = mutableSetOf<String>()
+        val pages = linkedMapOf<String, DiaryPage>()
+        var currentUrl: String? = null
+        var invalidPages = 0
+        var truncated = false
+    }
+
+    private companion object {
+        const val MAX_DIARY_PAGES = 80
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(if (palette(this).light) R.style.AppThemeLight else R.style.AppTheme)
@@ -36,12 +56,20 @@ class SyncActivity : Activity() {
                 return !(request.url.scheme == "https" &&
                     (host == "schools.by" || host.endsWith(".schools.by")))
             }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                val scan = diaryScan ?: return
+                if (view === web && url.withoutFragment() == scan.currentUrl?.withoutFragment()) {
+                    readDiaryPage(scan, url)
+                }
+            }
         }
         val colors = palette(this)
         window.statusBarColor = colors.bg
         window.navigationBarColor = colors.bg
-        val take = Button(this).apply {
-            text = if (diary) "Взять оценки и ДЗ за эту неделю" else "Взять расписание с этой страницы"
+        takeButton = Button(this).apply {
+            text = if (diary) "Синхронизировать дневник" else "Взять расписание с этой страницы"
             transformationMethod = null
             textSize = 15f
             setTextColor(readable(colors.accent))
@@ -50,7 +78,7 @@ class SyncActivity : Activity() {
         }
         val box = column()
         box.setBackgroundColor(colors.bg)
-        box.addView(take, LinearLayout.LayoutParams(
+        box.addView(takeButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { setMargins(dp(12), dp(8), dp(12), dp(8)) })
         box.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(box)
@@ -102,39 +130,155 @@ class SyncActivity : Activity() {
     }
 
     private fun readDiary() {
+        val url = web.url?.withoutFragment()
+        if (url == null || !isDiaryUrl(url, url)) {
+            Toast.makeText(this, "Откройте вкладку «Дневник» и дождитесь её загрузки",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        settings(this).edit().putString("diaryUrl", url).apply()
+        diaryScan = DiaryScan(url)
+        takeButton.isEnabled = false
+        takeButton.text = "Ищу недели дневника…"
+        loadNextDiaryPage(diaryScan!!)
+    }
+
+    private fun loadNextDiaryPage(scan: DiaryScan) {
+        if (diaryScan !== scan) return
+        while (scan.queue.isNotEmpty()) {
+            val next = scan.queue.removeFirst().withoutFragment()
+            if (!isDiaryUrl(next, scan.startUrl) || next in scan.visited) continue
+            if (scan.visited.size >= MAX_DIARY_PAGES) {
+                scan.truncated = true
+                scan.queue.clear()
+                break
+            }
+            scan.visited.add(next)
+            scan.currentUrl = next
+            if (web.url?.withoutFragment() == next) readDiaryPage(scan, next)
+            else web.loadUrl(next)
+            return
+        }
+        finishDiaryScan(scan)
+    }
+
+    private fun readDiaryPage(scan: DiaryScan, url: String) {
         val script = assets.open("diary.js").bufferedReader().use { it.readText() }
         web.evaluateJavascript(script) { result ->
-            val page = if (result != null && result.startsWith("{")) JSONObject(result) else null
-            val rows = page?.getJSONArray("rows")
-            if (page == null || rows == null || rows.length() == 0 || page.getString("week").isEmpty()) {
-                Toast.makeText(this, "Не вижу дневник. Дождитесь загрузки вкладки «Дневник»",
-                    Toast.LENGTH_LONG).show()
-            } else {
-                web.url?.substringBefore('#')?.takeIf { "/pupil/" in it }?.let {
-                    settings(this).edit().putString("diaryUrl", it).apply()
+            if (diaryScan !== scan || scan.currentUrl?.withoutFragment() != url.withoutFragment()) return@evaluateJavascript
+            val page = if (result != null && result.startsWith("{")) {
+                try {
+                    JSONObject(result)
+                } catch (_: JSONException) {
+                    scan.invalidPages++
+                    loadNextDiaryPage(scan)
+                    return@evaluateJavascript
                 }
-                saveDiary(page.getString("week"), (0 until rows.length()).map { rows.getJSONObject(it) })
+            } else null
+            val week = page?.optString("week").orEmpty()
+            val rows = page?.optJSONArray("rows")
+            if (week.isEmpty() || rows == null || rows.length() == 0) {
+                scan.invalidPages++
+                loadNextDiaryPage(scan)
+                return@evaluateJavascript
             }
+
+            val parsedRows = (0 until rows.length()).map { rows.getJSONObject(it) }
+            scan.pages.putIfAbsent(week, DiaryPage(week, parsedRows))
+            val links = page.optJSONArray("links") ?: JSONArray()
+            for (i in 0 until links.length()) {
+                val candidate = links.optString(i).withoutFragment()
+                if (isDiaryUrl(candidate, scan.startUrl) &&
+                    candidate !in scan.visited && !scan.queue.contains(candidate)) {
+                    scan.queue.addLast(candidate)
+                }
+            }
+            loadNextDiaryPage(scan)
         }
     }
 
-    private fun saveDiary(week: String, rows: List<JSONObject>) {
-        val updates = rows.associate { row ->
-            val marks = row.getString("mark").split(Regex("[^0-9]+"))
-                .mapNotNull { it.toIntOrNull() }.filter { it in 1..10 }
-            "$week|${row.getInt("day")}|${row.getInt("number")}" to (row.getString("title") to marks)
+    private fun finishDiaryScan(scan: DiaryScan) {
+        if (diaryScan !== scan) return
+        diaryScan = null
+        takeButton.isEnabled = true
+        takeButton.text = "Синхронизировать дневник"
+        if (web.url?.withoutFragment() != scan.startUrl) web.loadUrl(scan.startUrl)
+
+        if (scan.pages.isEmpty()) {
+            Toast.makeText(this,
+                "Не удалось прочитать дневник. Проверьте вход и откройте нужную неделю.",
+                Toast.LENGTH_LONG).show()
+            return
         }
-        sheet("Неделя $week",
-            "Найдено оценок: ${updates.values.sumOf { it.second.size }}") { dialog ->
-            action("Загрузить") {
+
+        val pages = scan.pages.values.sortedBy { diaryMonday(it.week) ?: LocalDate.MAX }
+        val updates = linkedMapOf<String, Pair<String, List<Int>>>()
+        pages.forEach { page ->
+            page.rows.forEach { row ->
+                val marks = row.optString("mark").split(Regex("[^0-9]+"))
+                    .mapNotNull { it.toIntOrNull() }.filter { it in 1..10 }
+                val key = "${page.week}|${row.getInt("day")}|${row.getInt("number")}"
+                updates[key] = row.getString("title") to marks
+            }
+        }
+        val gradeCount = updates.values.sumOf { it.second.size }
+        val homeworkCount = pages.sumOf { page ->
+            page.rows.count { it.optString("homework").isNotBlank() }
+        }
+        val weekNames = pages.map { it.week }
+        val shownWeeks = weekNames.take(8).joinToString("\n")
+        val remaining = weekNames.size - minOf(weekNames.size, 8)
+        val details = buildString {
+            append("Найдено недель: ${pages.size}\n")
+            append("Оценок: $gradeCount · заданий: $homeworkCount\n\n")
+            append(shownWeeks)
+            if (remaining > 0) append("\n…и ещё $remaining")
+            if (scan.invalidPages > 0) {
+                append("\n\nНе удалось прочитать страниц: ${scan.invalidPages}.")
+            }
+            if (pages.size == 1) {
+                append("\n\nНайдена только эта неделя. Если в дневнике есть другие, проверьте, что открыта страница дневника с навигацией по неделям.")
+            }
+            if (scan.truncated) append("\n\nПроверено максимум $MAX_DIARY_PAGES страниц.")
+            append("\n\nПодтвердите обновление оценок и ДЗ из дневника.")
+        }
+        sheet("Проверить синхронизацию", details) { dialog ->
+            action("Сохранить найденное") {
                 dialog.dismiss()
                 Store.syncGrades(this@SyncActivity, updates)
-                val monday = diaryMonday(week)
-                val count = if (monday == null) 0 else applyHomework(monday, rows)
+                val taskCount = pages.sumOf { page ->
+                    val monday = diaryMonday(page.week) ?: return@sumOf 0
+                    applyHomework(monday, page.rows)
+                }
                 Toast.makeText(this@SyncActivity,
-                    "Оценки загружены, уроков с ДЗ: $count. Можно листать дальше", Toast.LENGTH_LONG).show()
+                    "Синхронизировано недель: ${pages.size}, оценок: $gradeCount, уроков с ДЗ: $taskCount",
+                    Toast.LENGTH_LONG).show()
             }
             action("Отмена", false) { dialog.dismiss() }
+        }
+    }
+
+    private fun isDiaryUrl(candidate: String, startUrl: String): Boolean {
+        val uri = Uri.parse(candidate)
+        val start = Uri.parse(startUrl)
+        return uri.scheme == "https" && uri.host == start.host &&
+            uri.host.orEmpty().endsWith(".schools.by") &&
+            uri.path.orEmpty().startsWith("/pupil/")
+    }
+
+    private fun String.withoutFragment() = substringBefore('#')
+
+    override fun onBackPressed() {
+        if (diaryScan != null) {
+            val scan = diaryScan
+            diaryScan = null
+            takeButton.isEnabled = true
+            takeButton.text = "Синхронизировать дневник"
+            if (scan != null && web.url?.withoutFragment() != scan.startUrl) web.loadUrl(scan.startUrl)
+        } else if (web.canGoBack()) {
+            web.goBack()
+        } else {
+            super.onBackPressed()
         }
     }
 
