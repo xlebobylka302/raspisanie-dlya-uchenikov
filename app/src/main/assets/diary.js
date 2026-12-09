@@ -32,5 +32,29 @@
       });
     });
   });
-  return { week: week, rows: rows };
+  var links = [], linkSet = {};
+  var navigationHint = /недел|week|предыдущ|следующ|впер[её]д|назад|далее|раньше|позже/i;
+  Array.prototype.forEach.call(document.querySelectorAll('a[href]'), function (anchor) {
+    var url;
+    try { url = new URL(anchor.href, location.href); } catch (_) { return; }
+    if (url.origin !== location.origin || !/^\/pupil\//i.test(url.pathname)) return;
+    if (url.href.split('#')[0] === location.href.split('#')[0]) return;
+
+    var label = [
+      text(anchor), anchor.getAttribute('aria-label') || '',
+      anchor.getAttribute('title') || '', anchor.getAttribute('rel') || ''
+    ].join(' ');
+    var samePath = url.pathname === location.pathname;
+    var differentQuery = url.search !== location.search;
+    var queryHasWeek = /week|date|period|from|to|page/i.test(url.search);
+    var arrow = /^[‹«←→›»<>]+$/.test(label.trim());
+    if (navigationHint.test(label) || WEEK.test(label) || queryHasWeek ||
+        (samePath && differentQuery && (arrow || anchor.closest('nav, [class*="week"], [class*="pagination"]')))) {
+      if (!linkSet[url.href]) {
+        linkSet[url.href] = true;
+        links.push(url.href);
+      }
+    }
+  });
+  return { week: week, rows: rows, links: links };
 })();
