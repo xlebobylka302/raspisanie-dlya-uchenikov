@@ -1,0 +1,35 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:id="@+id/screen" android:orientation="vertical" android:paddingLeft="16dp" android:paddingRight="16dp"
+    android:paddingTop="16dp" android:paddingBottom="12dp">
+    <TextView android:id="@+id/date" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:textColor="#8F89A6" android:textSize="14sp" />
+    <TextView android:id="@+id/heading" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="30sp"
+        android:fontFamily="sans-serif-medium" />
+    <TextView android:id="@+id/timer" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:textSize="15sp" android:layout_marginTop="6dp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="12dp">
+        <Button android:id="@+id/grades" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="48dp" android:text="Оценки" android:textAllCaps="false" />
+        <Button android:id="@+id/settings" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="48dp" android:layout_marginStart="8dp"
+            android:text="Настройки" android:textAllCaps="false" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/mainTabs" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp" />
+    <LinearLayout android:id="@+id/periods" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="12dp" />
+    <LinearLayout android:id="@+id/weeknav" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp" />
+    <LinearLayout android:id="@+id/tabs" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:layout_marginBottom="12dp" />
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:id="@+id/list" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical" />
+    </ScrollView>
+    <Button android:id="@+id/add" android:layout_width="match_parent" android:layout_height="56dp"
+        android:layout_marginTop="12dp" android:text="+  Добавить занятие" android:textAllCaps="false"
+        android:textColor="#FFFFFF" android:textSize="16sp" android:background="@drawable/bg_button" />
+</LinearLayout>
